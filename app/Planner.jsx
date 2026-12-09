@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   todayKey, addDays, fromKey, toKey, formatDay, relativeDay, daysInMonth,
-  itemsForDay, overdueItems, toggleDone, occurrences, afterDoneDue,
-  WEEKDAYS_SHORT, MONTHS, REPEAT_LABELS, LEAD_OPTIONS, uid,
+  itemsForDay, overdueItems, toggleDone, occurrences, afterDoneDue, diffDays,
+  birthdaysForDay, birthdayInYear, nextBirthday, ageOn,
+  WEEKDAYS_SHORT, MONTHS, REPEAT_LABELS, LEAD_OPTIONS, BIRTHDAY_LEADS, uid,
 } from "@/lib/schedule";
 import {
   load, save, syncSchedule, enablePush, pushStatus, sendTest,
@@ -24,6 +25,7 @@ const Icon = {
   check: <svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7" /></svg>,
   repeat: <svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" /></svg>,
   bell: <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0" /></svg>,
+  cake: <svg viewBox="0 0 24 24"><path d="M4 21h16M5 21v-8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v8" /><path d="M5 15c1.5 1 3 1 4.5 0s3-1 4.5 0 3 1 5 0" /><path d="M12 11V7" /><path d="M12 3.5c.8.9.8 2 0 2.5-.8-.5-.8-1.6 0-2.5z" /></svg>,
   pin: <svg viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>,
 };
 
@@ -31,6 +33,7 @@ const TABS = [
   { id: "today", label: "Heute", icon: Icon.today },
   { id: "week", label: "Woche", icon: Icon.week },
   { id: "month", label: "Monat", icon: Icon.month },
+  { id: "birthdays", label: "Geburtstage", icon: Icon.cake },
   { id: "settings", label: "Einstellungen", icon: Icon.settings },
 ];
 
@@ -39,6 +42,7 @@ export default function Planner() {
   const [state, setState] = useState(null);
   const [tab, setTab] = useState("today");
   const [editing, setEditing] = useState(null); // {item, isNew}
+  const [editingBday, setEditingBday] = useState(null); // {birthday, isNew}
   const [toast, setToast] = useState(null);
   const [sync, setSync] = useState({ status: "idle" });
   const [selectedDay, setSelectedDay] = useState(todayKey());
@@ -124,7 +128,31 @@ export default function Planner() {
     });
   }
 
-  const rowProps = { catOf, onToggle, onOpen: (item) => setEditing({ item, isNew: false }) };
+  function saveBirthday(b) {
+    update((s) => {
+      const list = s.birthdays || [];
+      const exists = list.some((x) => x.id === b.id);
+      return { birthdays: exists ? list.map((x) => (x.id === b.id ? b : x)) : [...list, b] };
+    });
+    setEditingBday(null);
+    showToast("Gespeichert");
+  }
+  function deleteBirthday(id) {
+    const before = state.birthdays || [];
+    update((s) => ({ birthdays: (s.birthdays || []).filter((x) => x.id !== id) }));
+    setEditingBday(null);
+    showToast("Gelöscht", () => setState((s) => ({ ...s, birthdays: before })));
+  }
+  function newBirthday() {
+    const d = fromKey(todayKey());
+    setEditingBday({ isNew: true, birthday: { id: uid(), name: "", day: d.getDate(), month: d.getMonth(), year: "", leads: [0] } });
+  }
+
+  const rowProps = {
+    catOf, onToggle,
+    onOpen: (item) => setEditing({ item, isNew: false }),
+    onOpenBirthday: (birthday) => setEditingBday({ birthday, isNew: false }),
+  };
 
   return (
     <div className="app">
@@ -132,11 +160,12 @@ export default function Planner() {
         {tab === "today" && <TodayView state={state} {...rowProps} />}
         {tab === "week" && <WeekView state={state} {...rowProps} onAdd={newItem} />}
         {tab === "month" && <MonthView state={state} {...rowProps} selected={selectedDay} onSelect={setSelectedDay} />}
+        {tab === "birthdays" && <BirthdaysView birthdays={state.birthdays || []} onOpen={rowProps.onOpenBirthday} />}
         {tab === "settings" && <SettingsView state={state} setState={setState} sync={sync} runSync={() => runSync(state)} showToast={showToast} />}
       </main>
 
       {tab !== "settings" && (
-        <button className="fab" aria-label="Neuer Eintrag" onClick={() => newItem(tab === "month" ? selectedDay : todayKey())}>
+        <button className="fab" aria-label="Neuer Eintrag" onClick={() => (tab === "birthdays" ? newBirthday() : newItem(tab === "month" ? selectedDay : todayKey()))}>
           {Icon.plus}
         </button>
       )}
@@ -162,6 +191,17 @@ export default function Planner() {
         />
       )}
 
+      {editingBday && (
+        <BirthdayEditor
+          key={editingBday.birthday.id}
+          initial={editingBday.birthday}
+          isNew={editingBday.isNew}
+          onSave={saveBirthday}
+          onDelete={deleteBirthday}
+          onClose={() => setEditingBday(null)}
+        />
+      )}
+
       {toast && (
         <div className="toast" key={toast.id}>
           <span>{toast.text}</span>
@@ -173,7 +213,17 @@ export default function Planner() {
 }
 
 // ---------------------------------------------------------------- Eintrags-Zeile
+function shortDate(key) {
+  const d = fromKey(key);
+  return `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear() !== fromKey(todayKey()).getFullYear() ? d.getFullYear() : ""}`;
+}
+
 function repeatShort(r) {
+  const base = repeatBase(r);
+  return base && r.until ? `${base} bis ${shortDate(r.until)}` : base;
+}
+
+function repeatBase(r) {
   if (!r || r.type === "none") return "";
   if (r.type === "interval") return r.every === 1 ? "täglich" : `alle ${r.every} Tage`;
   if (r.type === "weekly") return (r.weekdays || []).length ? [...r.weekdays].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => WEEKDAYS_SHORT[d]).join(", ") : "wöchentlich";
@@ -183,7 +233,36 @@ function repeatShort(r) {
   return "";
 }
 
-function Row({ entry, catOf, onToggle, onOpen, showDate, overdue }) {
+function Row(props) {
+  return props.entry.birthday ? <BirthdayRow {...props} /> : <ItemRow {...props} />;
+}
+
+function entryKey(e) {
+  return e.birthday ? "b-" + e.birthday.id : e.item.id;
+}
+
+// Termine + Geburtstage eines Tages (Geburtstage zuerst)
+function dayEntries(state, key) {
+  return [...birthdaysForDay(state.birthdays, key), ...itemsForDay(state.items, key)];
+}
+
+function BirthdayRow({ entry, onOpenBirthday, showDate }) {
+  const { birthday: b, date, age } = entry;
+  return (
+    <div className="row bday" style={{ "--cat": "#D81B60" }}>
+      <span className="emoji">🎂</span>
+      <button className="row-main" onClick={() => onOpenBirthday(b)}>
+        <span className="row-title">{b.name || "Ohne Namen"}</span>
+        <span className="row-meta">
+          {showDate && <span>{relativeDay(date)}</span>}
+          <span>Geburtstag{age ? ` · wird ${age}` : ""}</span>
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function ItemRow({ entry, catOf, onToggle, onOpen, showDate, overdue }) {
   const { item, date, done } = entry;
   const cat = catOf(item.category);
   const checkable = item.task || item.repeat?.type === "afterDone";
@@ -220,12 +299,17 @@ function TodayView({ state, ...rp }) {
   const today = todayKey();
   const d = fromKey(today);
   const overdue = overdueItems(state.items);
-  const list = itemsForDay(state.items, today);
+  const list = dayEntries(state, today);
   const open = list.filter((e) => !e.done).length;
 
+  // Demnächst: jeder Eintrag nur einmal (nächster Termin), max. 6
   const upcoming = [];
+  const seen = new Set(list.map(entryKey));
   for (let i = 1; i <= 7 && upcoming.length < 6; i++) {
-    for (const e of itemsForDay(state.items, addDays(today, i))) if (upcoming.length < 6) upcoming.push(e);
+    for (const e of dayEntries(state, addDays(today, i))) {
+      const k = entryKey(e);
+      if (upcoming.length < 6 && !seen.has(k)) { seen.add(k); upcoming.push(e); }
+    }
   }
 
   return (
@@ -241,19 +325,19 @@ function TodayView({ state, ...rp }) {
       {overdue.length > 0 && (
         <section>
           <h2 className="sec red">Überfällig</h2>
-          {overdue.map((e) => <Row key={e.item.id} entry={e} overdue showDate={false} {...rp} />)}
+          {overdue.map((e) => <Row key={entryKey(e)} entry={e} overdue showDate={false} {...rp} />)}
         </section>
       )}
 
       <section>
         <h2 className="sec">Heute</h2>
-        {list.length ? list.map((e) => <Row key={e.item.id} entry={e} {...rp} />) : <Empty>Nichts geplant. Tippe auf + für einen neuen Eintrag.</Empty>}
+        {list.length ? list.map((e) => <Row key={entryKey(e)} entry={e} {...rp} />) : <Empty>Nichts geplant. Tippe auf + für einen neuen Eintrag.</Empty>}
       </section>
 
       {upcoming.length > 0 && (
         <section>
           <h2 className="sec">Demnächst</h2>
-          {upcoming.map((e) => <Row key={e.item.id + e.date} entry={e} showDate {...rp} />)}
+          {upcoming.map((e) => <Row key={entryKey(e) + e.date} entry={e} showDate {...rp} />)}
         </section>
       )}
     </>
@@ -296,7 +380,7 @@ function WeekView({ state, onAdd, ...rp }) {
       {start !== weekStart(today) && <button className="link center" onClick={() => setStart(weekStart(today))}>Zur aktuellen Woche</button>}
 
       {days.map((k) => {
-        const list = itemsForDay(state.items, k);
+        const list = dayEntries(state, k);
         const d = fromKey(k);
         return (
           <section key={k} className={`day ${k === today ? "is-today" : ""} ${k < today ? "past" : ""}`}>
@@ -305,7 +389,7 @@ function WeekView({ state, onAdd, ...rp }) {
               <span className="day-name">{WEEKDAYS_SHORT[d.getDay()]}{k === today && <em>Heute</em>}</span>
               <button className="day-add" aria-label="Eintrag hinzufügen" onClick={() => onAdd(k)}>{Icon.plus}</button>
             </div>
-            {list.length ? list.map((e) => <Row key={e.item.id} entry={e} {...rp} />) : <div className="day-empty">–</div>}
+            {list.length ? list.map((e) => <Row key={entryKey(e)} entry={e} {...rp} />) : <div className="day-empty">–</div>}
           </section>
         );
       })}
@@ -331,8 +415,12 @@ function MonthView({ state, selected, onSelect, ...rp }) {
       const color = (state.categories.find((c) => c.id === it.category) || {}).color || "#78909C";
       for (const k of occurrences(it, from, to)) (map[k] ||= []).push(color);
     }
+    for (const b of state.birthdays || []) {
+      const k = birthdayInYear(b, ym.y);
+      if (k >= from && k <= to) (map[k] ||= []).unshift("#D81B60");
+    }
     return map;
-  }, [state.items, state.categories, from, to]);
+  }, [state.items, state.categories, state.birthdays, from, to, ym.y]);
 
   const move = (n) => setYm(({ y, m }) => {
     const d = new Date(y, m + n, 1);
@@ -343,7 +431,7 @@ function MonthView({ state, selected, onSelect, ...rp }) {
   for (let i = 0; i < lead; i++) cells.push(null);
   for (let d = 1; d <= total; d++) cells.push(toKey(new Date(ym.y, ym.m, d)));
 
-  const list = itemsForDay(state.items, selected);
+  const list = dayEntries(state, selected);
 
   return (
     <>
@@ -370,7 +458,7 @@ function MonthView({ state, selected, onSelect, ...rp }) {
 
       <section>
         <h2 className="sec">{formatDay(selected)}</h2>
-        {list.length ? list.map((e) => <Row key={e.item.id} entry={e} {...rp} />) : <Empty>Keine Einträge an diesem Tag.</Empty>}
+        {list.length ? list.map((e) => <Row key={entryKey(e)} entry={e} {...rp} />) : <Empty>Keine Einträge an diesem Tag.</Empty>}
       </section>
     </>
   );
@@ -380,7 +468,7 @@ function MonthView({ state, selected, onSelect, ...rp }) {
 function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
   const [it, setIt] = useState(() => ({
     ...initial,
-    repeat: { type: "none", every: 1, weekdays: [], ...(initial.repeat || {}) },
+    repeat: { type: "none", every: 1, weekdays: [], until: "", ...(initial.repeat || {}) },
     leads: initial.leads || [],
   }));
   const set = (patch) => setIt((p) => ({ ...p, ...patch }));
@@ -405,6 +493,7 @@ function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
     if (!it.title.trim()) return;
     const clean = { ...it, title: it.title.trim(), task: it.task || afterDone };
     if (clean.repeat.type === "weekly" && !(clean.repeat.weekdays || []).length) clean.repeat.weekdays = [fromKey(clean.date).getDay()];
+    if (clean.repeat.type === "none" || (clean.repeat.until && clean.repeat.until < clean.date)) clean.repeat = { ...clean.repeat, until: "" };
     onSave(clean);
   }
 
@@ -416,7 +505,7 @@ function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
         <div className="sheet-head">
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Schließen">{Icon.close}</button>
           <h3>{isNew ? "Neuer Eintrag" : "Bearbeiten"}</h3>
-          <button type="submit" className="btn-save" disabled={!it.title.trim()}>Speichern</button>
+          <button type="submit" className="btn-save" disabled={!it.title.trim() || (r.type !== "none" && r.until && r.until < it.date)}>Speichern</button>
         </div>
 
         <div className="sheet-body">
@@ -466,6 +555,21 @@ function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
               ))}
             </div>
           )}
+          {r.type !== "none" && (
+            <>
+              <label className="switch">
+                <input type="checkbox" checked={!!r.until} onChange={(e) => setRepeat({ until: e.target.checked ? (r.until || addDays(it.date, 6)) : "" })} />
+                <span /> Nur bis zu einem Enddatum
+              </label>
+              {r.until && (
+                <div className="every">
+                  <span>Bis einschließlich</span>
+                  <input type="date" className="until" min={it.date} value={r.until} onChange={(e) => e.target.value && setRepeat({ until: e.target.value })} />
+                </div>
+              )}
+              {r.until && r.until < it.date && <p className="error">Das Enddatum liegt vor dem Startdatum.</p>}
+            </>
+          )}
 
           <label className="lbl">{Icon.bell} Benachrichtigen</label>
           <div className="chips small">
@@ -501,6 +605,109 @@ function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
               <button type="button" className="btn-delete" onClick={() => onDelete(it.id)}>Eintrag löschen</button>
             </>
           )}
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Geburtstage
+function BirthdaysView({ birthdays, onOpen }) {
+  const today = todayKey();
+  const list = birthdays
+    .map((b) => {
+      const next = nextBirthday(b, today);
+      return { b, next, inDays: diffDays(today, next), age: ageOn(b, next) };
+    })
+    .sort((x, y) => x.inDays - y.inDays || x.b.name.localeCompare(y.b.name));
+
+  return (
+    <>
+      <header className="bar plain"><div className="bar-title"><h1>Geburtstage</h1></div></header>
+      {list.length === 0 && <Empty>Noch keine Geburtstage. Tippe auf + und trag Name und Datum ein. Sie kommen dann jedes Jahr automatisch wieder.</Empty>}
+      {list.length > 0 && (
+        <section>
+          {list.map(({ b, next, inDays, age }) => (
+            <div key={b.id} className={`row bday ${inDays === 0 ? "is-today" : ""}`} style={{ "--cat": "#D81B60" }}>
+              <span className="emoji">🎂</span>
+              <button className="row-main" onClick={() => onOpen(b)}>
+                <span className="row-title">{b.name || "Ohne Namen"}</span>
+                <span className="row-meta">
+                  <span>{b.day}. {MONTHS[b.month]}{b.year ? ` ${b.year}` : ""}</span>
+                  {age && <span>wird {age}</span>}
+                  {b.leads?.length > 0 && <span className="ico">{Icon.bell}{b.leads.length}</span>}
+                </span>
+              </button>
+              <span className={`bday-in ${inDays === 0 ? "now" : ""}`}>
+                {inDays === 0 ? "Heute 🎉" : inDays === 1 ? "Morgen" : `in ${inDays} T.`}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
+function BirthdayEditor({ initial, isNew, onSave, onDelete, onClose }) {
+  const [b, setB] = useState(() => ({ leads: [], year: "", ...initial }));
+  const set = (patch) => setB((p) => ({ ...p, ...patch }));
+  const maxDay = daysInMonth(2024, b.month); // Schaltjahr, damit der 29.2. möglich ist
+  const thisYear = fromKey(todayKey()).getFullYear();
+  const yearNum = Number(b.year);
+  const yearOk = !b.year || (Number.isInteger(yearNum) && yearNum >= 1900 && yearNum <= thisYear);
+
+  function toggleLead(v) {
+    set({ leads: b.leads.includes(v) ? b.leads.filter((x) => x !== v) : [...b.leads, v].sort((x, y) => x - y) });
+  }
+  function submit(e) {
+    e.preventDefault();
+    if (!b.name.trim() || !yearOk) return;
+    onSave({ ...b, name: b.name.trim(), day: Math.min(b.day, maxDay), year: b.year ? yearNum : "" });
+  }
+
+  return (
+    <div className="sheet-wrap" onClick={onClose}>
+      <form className="sheet" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <div className="sheet-head">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Schließen">{Icon.close}</button>
+          <h3>{isNew ? "Neuer Geburtstag" : "Geburtstag"}</h3>
+          <button type="submit" className="btn-save" disabled={!b.name.trim() || !yearOk}>Speichern</button>
+        </div>
+
+        <div className="sheet-body">
+          <input className="title-input" placeholder="Wer hat Geburtstag?" value={b.name} autoFocus={isNew} onChange={(e) => set({ name: e.target.value })} />
+
+          <div className="grid3">
+            <div>
+              <label className="lbl">Tag</label>
+              <select value={Math.min(b.day, maxDay)} onChange={(e) => set({ day: Number(e.target.value) })}>
+                {Array.from({ length: maxDay }, (_, i) => i + 1).map((d) => <option key={d} value={d}>{d}.</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="lbl">Monat</label>
+              <select value={b.month} onChange={(e) => set({ month: Number(e.target.value) })}>
+                {MONTHS.map((m, i) => <option key={m} value={i}>{m}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="lbl">Jahr</label>
+              <input inputMode="numeric" placeholder="optional" maxLength={4} value={b.year} onChange={(e) => set({ year: e.target.value.replace(/\D/g, "") })} />
+            </div>
+          </div>
+          {!yearOk && <p className="error">Bitte ein Jahr zwischen 1900 und {thisYear} eingeben.</p>}
+          <p className="hint">Mit Geburtsjahr siehst du, wie alt die Person wird. Der Geburtstag wiederholt sich jedes Jahr automatisch.</p>
+
+          <label className="lbl">{Icon.bell} Erinnern</label>
+          <div className="chips small">
+            {BIRTHDAY_LEADS.map((o) => (
+              <button type="button" key={o.value} className={`chip ${b.leads.includes(o.value) ? "on" : ""}`} onClick={() => toggleLead(o.value)}>{o.label}</button>
+            ))}
+          </div>
+          {b.leads.length > 0 && <p className="hint">Die Erinnerung kommt um die Uhrzeit für ganztägige Einträge aus den Einstellungen.</p>}
+
+          {!isNew && <button type="button" className="btn-delete" onClick={() => onDelete(b.id)}>Geburtstag löschen</button>}
         </div>
       </form>
     </div>
@@ -550,7 +757,7 @@ function SettingsView({ state, setState, sync, runSync, showToast }) {
     try {
       const data = JSON.parse(await file.text());
       if (!Array.isArray(data.items)) throw new Error();
-      setState((s) => ({ ...s, items: data.items, categories: data.categories?.length ? data.categories : s.categories, settings: { ...s.settings, allDayTime: data.settings?.allDayTime || s.settings.allDayTime } }));
+      setState((s) => ({ ...s, items: data.items, birthdays: Array.isArray(data.birthdays) ? data.birthdays : s.birthdays || [], categories: data.categories?.length ? data.categories : s.categories, settings: { ...s.settings, allDayTime: data.settings?.allDayTime || s.settings.allDayTime } }));
       showToast(`${data.items.length} Einträge importiert`);
     } catch { setError("Die Datei ist kein gültiges Planer-Backup."); }
   }
@@ -661,7 +868,7 @@ function SettingsView({ state, setState, sync, runSync, showToast }) {
         </div>
         <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => e.target.files[0] && importData(e.target.files[0])} />
       </div>
-      <p className="footer">Planer · {state.items.length} Einträge gespeichert</p>
+      <p className="footer">Planer · {state.items.length} Einträge · {(state.birthdays || []).length} Geburtstage gespeichert</p>
     </>
   );
 }
