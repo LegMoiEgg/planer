@@ -9,6 +9,8 @@ Design in Rot und Dunkelgrau, läuft auf Vercel, alle Daten bleiben im localStor
 - Wiederholungen mit Enddatum, z. B. täglich nur vom 9.12. bis 15.12.
 - Geburtstage 🎂: Name, Tag und Monat (Jahr optional, dann mit Alter). Sie kommen jedes Jahr automatisch wieder, mit Erinnerung am Tag oder 1, 3 bzw. 7 Tage vorher
 - **„X Tage nach Erledigt“**: Der nächste Termin richtet sich danach, wann du abgehakt hast (ideal für Pflanzen). Bis du abhakst, kommt täglich eine Erinnerung.
+- Gesetzliche Feiertage (bundesweit oder für dein Bundesland, in den Einstellungen wählbar)
+- Filter über Heute/Woche/Monat: Kategorien, Geburtstage und Feiertage ein- und ausblenden (Doppeltippen = nur diese zeigen)
 - Erinnerungen zur Uhrzeit und/oder vorher (5 Min bis 1 Tag), „Nochmal erinnern“ in 1 Std/3 Std/morgen
 - Eigene Kategorien mit Emoji und Farbe
 - Backup exportieren und importieren

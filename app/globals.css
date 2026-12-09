@@ -111,6 +111,7 @@ textarea { resize: vertical; }
 .cal-day i { display: flex; gap: 3px; height: 5px; }
 .cal-day b { width: 5px; height: 5px; border-radius: 50%; }
 .cal-day.today span { color: var(--red); font-weight: 800; }
+.cal-day.holiday span { color: #FB8C00; }
 .cal-day.sel { background: var(--red); }
 .cal-day.sel span { color: #fff; }
 .cal-day.sel b { box-shadow: 0 0 0 1px #fff; }
@@ -210,3 +211,12 @@ textarea { resize: vertical; }
 
 @keyframes up { from { transform: translateY(40px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ---------- Filter ---------- */
+.filter-bar { display: flex; gap: 8px; overflow-x: auto; margin: 4px -16px 10px; padding: 2px 16px 4px; scrollbar-width: none; }
+.filter-bar::-webkit-scrollbar { display: none; }
+.filter-bar .chip { flex-shrink: 0; padding: 7px 12px; font-size: 13px; white-space: nowrap; }
+.filter-bar .chip.off { opacity: .45; text-decoration: line-through; }
+.row.holiday .row-main { cursor: default; }
+.day.holiday .day-num { color: #FB8C00; }
+.filter-bar .chip.on[style] { background: var(--surface); border-color: var(--c); color: inherit; }

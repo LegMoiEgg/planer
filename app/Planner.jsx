@@ -11,6 +11,7 @@ import {
   load, save, syncSchedule, enablePush, pushStatus, sendTest,
   isIos, isStandalone, COLORS,
 } from "@/lib/store";
+import { holidaysForDay, holidayName, REGIONS } from "@/lib/holidays";
 
 // ---------------------------------------------------------------- Icons
 const Icon = {
@@ -148,6 +149,19 @@ export default function Planner() {
     setEditingBday({ isNew: true, birthday: { id: uid(), name: "", day: d.getDate(), month: d.getMonth(), year: "", leads: [0] } });
   }
 
+  // Filter: ausgeblendete Kategorien, Geburtstage ("_bday") und Feiertage ("_holiday")
+  const hidden = new Set(state.settings.hidden || []);
+  const view = {
+    ...state,
+    items: state.items.filter((i) => !hidden.has(i.category)),
+    birthdays: hidden.has("_bday") ? [] : state.birthdays || [],
+    holidayRegion: hidden.has("_holiday") ? "" : state.settings.holidayRegion,
+  };
+  function setHidden(next) {
+    setState((s) => ({ ...s, settings: { ...s.settings, hidden: next } }));
+  }
+  const filterBar = <FilterBar state={state} hidden={hidden} setHidden={setHidden} />;
+
   const rowProps = {
     catOf, onToggle,
     onOpen: (item) => setEditing({ item, isNew: false }),
@@ -157,9 +171,9 @@ export default function Planner() {
   return (
     <div className="app">
       <main className="content">
-        {tab === "today" && <TodayView state={state} {...rowProps} />}
-        {tab === "week" && <WeekView state={state} {...rowProps} onAdd={newItem} />}
-        {tab === "month" && <MonthView state={state} {...rowProps} selected={selectedDay} onSelect={setSelectedDay} />}
+        {tab === "today" && <TodayView state={view} filterBar={filterBar} {...rowProps} />}
+        {tab === "week" && <WeekView state={view} filterBar={filterBar} {...rowProps} onAdd={newItem} />}
+        {tab === "month" && <MonthView state={view} filterBar={filterBar} {...rowProps} selected={selectedDay} onSelect={setSelectedDay} />}
         {tab === "birthdays" && <BirthdaysView birthdays={state.birthdays || []} onOpen={rowProps.onOpenBirthday} />}
         {tab === "settings" && <SettingsView state={state} setState={setState} sync={sync} runSync={() => runSync(state)} showToast={showToast} />}
       </main>
@@ -234,16 +248,76 @@ function repeatBase(r) {
 }
 
 function Row(props) {
+  if (props.entry.holiday) return <HolidayRow {...props} />;
   return props.entry.birthday ? <BirthdayRow {...props} /> : <ItemRow {...props} />;
 }
 
 function entryKey(e) {
+  if (e.holiday) return "h-" + e.date;
   return e.birthday ? "b-" + e.birthday.id : e.item.id;
 }
 
-// Termine + Geburtstage eines Tages (Geburtstage zuerst)
+// Feiertage + Geburtstage + Termine eines Tages
 function dayEntries(state, key) {
-  return [...birthdaysForDay(state.birthdays, key), ...itemsForDay(state.items, key)];
+  return [...holidaysForDay(state.holidayRegion, key), ...birthdaysForDay(state.birthdays, key), ...itemsForDay(state.items, key)];
+}
+
+const HOLIDAY_COLOR = "#FB8C00";
+
+function HolidayRow({ entry, showDate }) {
+  return (
+    <div className="row holiday" style={{ "--cat": HOLIDAY_COLOR }}>
+      <span className="emoji">🇩🇪</span>
+      <div className="row-main">
+        <span className="row-title">{entry.holiday.name}</span>
+        <span className="row-meta">
+          {showDate && <span>{relativeDay(entry.date)}</span>}
+          <span>Feiertag</span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Filter
+function FilterBar({ state, hidden, setHidden }) {
+  const options = [
+    ...state.categories.map((c) => ({ id: c.id, label: `${c.emoji} ${c.name}`, color: c.color })),
+    { id: "_bday", label: "🎂 Geburtstage", color: "#D81B60" },
+    ...(state.settings.holidayRegion ? [{ id: "_holiday", label: "🇩🇪 Feiertage", color: HOLIDAY_COLOR }] : []),
+  ];
+  const active = options.filter((o) => hidden.has(o.id)).length;
+  function toggle(id) {
+    const next = new Set(hidden);
+    next.has(id) ? next.delete(id) : next.add(id);
+    // Nicht alles ausblenden: dann stattdessen nur diesen einen zeigen
+    if (options.every((o) => next.has(o.id))) {
+      setHidden(options.filter((o) => o.id !== id).map((o) => o.id));
+      return;
+    }
+    setHidden([...next].filter((h) => options.some((o) => o.id === h)));
+  }
+  // Langes Drücken bzw. Doppeltippen: nur diese Kategorie zeigen
+  function only(id) {
+    setHidden(options.filter((o) => o.id !== id).map((o) => o.id));
+  }
+  return (
+    <div className="filter-bar">
+      <button type="button" className={`chip ${active === 0 ? "on" : ""}`} onClick={() => setHidden([])}>
+        Alle{active > 0 ? ` (${active} aus)` : ""}
+      </button>
+      {options.map((o) => (
+        <button
+          type="button" key={o.id}
+          className={`chip ${hidden.has(o.id) ? "off" : "on"}`} style={{ "--c": o.color }}
+          onClick={() => toggle(o.id)} onDoubleClick={() => only(o.id)}
+          onContextMenu={(e) => { e.preventDefault(); only(o.id); }}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 function BirthdayRow({ entry, onOpenBirthday, showDate }) {
@@ -295,7 +369,7 @@ function Empty({ children }) {
 }
 
 // ---------------------------------------------------------------- Heute
-function TodayView({ state, ...rp }) {
+function TodayView({ state, filterBar, ...rp }) {
   const today = todayKey();
   const d = fromKey(today);
   const overdue = overdueItems(state.items);
@@ -321,6 +395,7 @@ function TodayView({ state, ...rp }) {
           {list.length === 0 ? "Heute steht nichts an" : open === 0 ? "Alles erledigt 🎉" : `${list.length} ${list.length === 1 ? "Eintrag" : "Einträge"}${overdue.length ? ` · ${overdue.length} überfällig` : ""}`}
         </div>
       </header>
+      {filterBar}
 
       {overdue.length > 0 && (
         <section>
@@ -357,7 +432,7 @@ function isoWeek(key) {
   return 1 + Math.round(((d - w1) / 86400000 - 3 + ((w1.getDay() + 6) % 7)) / 7);
 }
 
-function WeekView({ state, onAdd, ...rp }) {
+function WeekView({ state, onAdd, filterBar, ...rp }) {
   const [start, setStart] = useState(weekStart(todayKey()));
   const today = todayKey();
   const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
@@ -377,13 +452,14 @@ function WeekView({ state, onAdd, ...rp }) {
         </div>
         <button className="icon-btn" onClick={() => setStart(addDays(start, 7))}>{Icon.right}</button>
       </header>
+      {filterBar}
       {start !== weekStart(today) && <button className="link center" onClick={() => setStart(weekStart(today))}>Zur aktuellen Woche</button>}
 
       {days.map((k) => {
         const list = dayEntries(state, k);
         const d = fromKey(k);
         return (
-          <section key={k} className={`day ${k === today ? "is-today" : ""} ${k < today ? "past" : ""}`}>
+          <section key={k} className={`day ${k === today ? "is-today" : ""} ${k < today ? "past" : ""} ${holidayName(state.holidayRegion, k) ? "holiday" : ""}`}>
             <div className="day-head">
               <span className="day-num">{d.getDate()}</span>
               <span className="day-name">{WEEKDAYS_SHORT[d.getDay()]}{k === today && <em>Heute</em>}</span>
@@ -398,7 +474,7 @@ function WeekView({ state, onAdd, ...rp }) {
 }
 
 // ---------------------------------------------------------------- Monat
-function MonthView({ state, selected, onSelect, ...rp }) {
+function MonthView({ state, selected, onSelect, filterBar, ...rp }) {
   const sel = fromKey(selected);
   const [ym, setYm] = useState({ y: sel.getFullYear(), m: sel.getMonth() });
   const today = todayKey();
@@ -443,12 +519,13 @@ function MonthView({ state, selected, onSelect, ...rp }) {
         </div>
         <button className="icon-btn" onClick={() => move(1)}>{Icon.right}</button>
       </header>
+      {filterBar}
 
       <div className="cal">
         {["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map((w) => <div key={w} className="cal-wd">{w}</div>)}
         {cells.map((k, i) =>
           k ? (
-            <button key={k} className={`cal-day ${k === today ? "today" : ""} ${k === selected ? "sel" : ""}`} onClick={() => onSelect(k)}>
+            <button key={k} className={`cal-day ${k === today ? "today" : ""} ${k === selected ? "sel" : ""} ${holidayName(state.holidayRegion, k) ? "holiday" : ""}`} onClick={() => onSelect(k)}>
               <span>{fromKey(k).getDate()}</span>
               <i>{(dots[k] || []).slice(0, 3).map((c, j) => <b key={j} style={{ background: c }} />)}</i>
             </button>
@@ -757,7 +834,7 @@ function SettingsView({ state, setState, sync, runSync, showToast }) {
     try {
       const data = JSON.parse(await file.text());
       if (!Array.isArray(data.items)) throw new Error();
-      setState((s) => ({ ...s, items: data.items, birthdays: Array.isArray(data.birthdays) ? data.birthdays : s.birthdays || [], categories: data.categories?.length ? data.categories : s.categories, settings: { ...s.settings, allDayTime: data.settings?.allDayTime || s.settings.allDayTime } }));
+      setState((s) => ({ ...s, items: data.items, birthdays: Array.isArray(data.birthdays) ? data.birthdays : s.birthdays || [], categories: data.categories?.length ? data.categories : s.categories, settings: { ...s.settings, allDayTime: data.settings?.allDayTime || s.settings.allDayTime, holidayRegion: data.settings?.holidayRegion ?? s.settings.holidayRegion } }));
       showToast(`${data.items.length} Einträge importiert`);
     } catch { setError("Die Datei ist kein gültiges Planer-Backup."); }
   }
@@ -820,6 +897,15 @@ function SettingsView({ state, setState, sync, runSync, showToast }) {
       <div className="card">
         <label className="lbl">Erinnerung bei ganztägigen Einträgen um</label>
         <input type="time" value={state.settings.allDayTime} onChange={(e) => e.target.value && setSettings({ allDayTime: e.target.value })} />
+      </div>
+
+      <h2 className="sec">Feiertage</h2>
+      <div className="card">
+        <label className="lbl">Gesetzliche Feiertage für</label>
+        <select value={state.settings.holidayRegion || ""} onChange={(e) => setSettings({ holidayRegion: e.target.value })}>
+          {REGIONS.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+        </select>
+        <p className="hint">Feiertage erscheinen in Heute, Woche und Monat. Über den Filter kannst du sie auch ausblenden.</p>
       </div>
 
       <h2 className="sec">Kategorien</h2>
