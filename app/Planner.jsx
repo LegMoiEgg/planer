@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   todayKey, addDays, fromKey, toKey, formatDay, relativeDay, daysInMonth,
   itemsForDay, overdueItems, toggleDone, occurrences, afterDoneDue, diffDays,
-  birthdaysForDay, birthdayInYear, nextBirthday, ageOn,
+  birthdaysForDay, birthdayInYear, nextBirthday, ageOn, isMultiDay, multiDayEnd,
   WEEKDAYS_SHORT, MONTHS, REPEAT_LABELS, LEAD_OPTIONS, BIRTHDAY_LEADS, uid,
 } from "@/lib/schedule";
 import {
@@ -248,8 +248,12 @@ function repeatBase(r) {
 }
 
 function Row(props) {
-  if (props.entry.holiday) return <HolidayRow {...props} />;
-  return props.entry.birthday ? <BirthdayRow {...props} /> : <ItemRow {...props} />;
+  const { entry } = props;
+  if (entry.holiday) return <HolidayRow {...props} />;
+  if (entry.birthday) return <BirthdayRow {...props} />;
+  const checkable = entry.item.task || entry.item.repeat?.type === "afterDone";
+  if (!entry.item.time && !checkable && !props.overdue) return <AllDayBanner {...props} />;
+  return <ItemRow {...props} />;
 }
 
 function entryKey(e) {
@@ -263,6 +267,39 @@ function dayEntries(state, key) {
 }
 
 const HOLIDAY_COLOR = "#FB8C00";
+
+// Ganztägige Termine (z. B. Urlaub) als farbiges Band
+function AllDayBanner({ entry, catOf, onOpen, showDate }) {
+  const { item, date } = entry;
+  const cat = catOf(item.category);
+  const multi = isMultiDay(item);
+  const end = multiDayEnd(item);
+  const total = diffDays(item.date, end) + 1;
+  const n = diffDays(item.date, date) + 1;
+  const today = todayKey();
+  let info;
+  if (multi) {
+    if (showDate && date > today) info = `${relativeDay(date)} – ${shortDate(end)} · ${total} Tage`;
+    else if (n === total) info = `Letzter Tag · ${total} Tage`;
+    else info = `Tag ${n} von ${total} · bis ${relativeDay(end)}`;
+  } else {
+    info = [showDate && relativeDay(date), item.repeat?.type !== "none" && repeatShort(item.repeat)].filter(Boolean).join(" · ") || "Ganztägig";
+  }
+  return (
+    <button className="allday" style={{ "--cat": cat.color }} onClick={() => onOpen(item)}>
+      <span className="allday-emoji">{cat.emoji}</span>
+      <span className="allday-main">
+        <span className="allday-title">{item.title || "Ohne Titel"}</span>
+        <span className="allday-meta">{info}{item.location ? ` · ${item.location}` : ""}</span>
+      </span>
+      {multi && (
+        <span className="allday-progress" aria-hidden>
+          <i style={{ width: `${Math.round((Math.min(n, total) / total) * 100)}%` }} />
+        </span>
+      )}
+    </button>
+  );
+}
 
 function HolidayRow({ entry, showDate }) {
   return (
@@ -488,6 +525,7 @@ function MonthView({ state, selected, onSelect, filterBar, ...rp }) {
   const dots = useMemo(() => {
     const map = {};
     for (const it of state.items) {
+      if (isMultiDay(it)) continue; // werden als Balken gezeigt
       const color = (state.categories.find((c) => c.id === it.category) || {}).color || "#78909C";
       for (const k of occurrences(it, from, to)) (map[k] ||= []).push(color);
     }
@@ -497,6 +535,20 @@ function MonthView({ state, selected, onSelect, filterBar, ...rp }) {
     }
     return map;
   }, [state.items, state.categories, state.birthdays, from, to, ym.y]);
+
+  // Mehrtägige Einträge als durchgehende Balken
+  const bands = useMemo(() => {
+    const map = {};
+    for (const it of state.items.filter(isMultiDay)) {
+      const color = (state.categories.find((c) => c.id === it.category) || {}).color || "#78909C";
+      const end = multiDayEnd(it);
+      for (const k of occurrences(it, from, to)) {
+        const wd = fromKey(k).getDay();
+        (map[k] ||= []).push({ id: it.id, color, start: k === it.date || wd === 1, end: k === end || wd === 0 });
+      }
+    }
+    return map;
+  }, [state.items, state.categories, from, to]);
 
   const move = (n) => setYm(({ y, m }) => {
     const d = new Date(y, m + n, 1);
@@ -527,6 +579,9 @@ function MonthView({ state, selected, onSelect, filterBar, ...rp }) {
           k ? (
             <button key={k} className={`cal-day ${k === today ? "today" : ""} ${k === selected ? "sel" : ""} ${holidayName(state.holidayRegion, k) ? "holiday" : ""}`} onClick={() => onSelect(k)}>
               <span>{fromKey(k).getDate()}</span>
+              {(bands[k] || []).slice(0, 2).map((b, j) => (
+                <s key={b.id} className={`band ${b.start ? "start" : ""} ${b.end ? "end" : ""}`} style={{ background: b.color, bottom: 3 + j * 6 }} />
+              ))}
               <i>{(dots[k] || []).slice(0, 3).map((c, j) => <b key={j} style={{ background: c }} />)}</i>
             </button>
           ) : <div key={"e" + i} />
@@ -570,6 +625,7 @@ function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
     if (!it.title.trim()) return;
     const clean = { ...it, title: it.title.trim(), task: it.task || afterDone };
     if (clean.repeat.type === "weekly" && !(clean.repeat.weekdays || []).length) clean.repeat.weekdays = [fromKey(clean.date).getDay()];
+    if (clean.time || clean.repeat.type !== "none" || !clean.endDate || clean.endDate <= clean.date) clean.endDate = "";
     if (clean.repeat.type === "none" || (clean.repeat.until && clean.repeat.until < clean.date)) clean.repeat = { ...clean.repeat, until: "" };
     onSave(clean);
   }
@@ -582,7 +638,7 @@ function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
         <div className="sheet-head">
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Schließen">{Icon.close}</button>
           <h3>{isNew ? "Neuer Eintrag" : "Bearbeiten"}</h3>
-          <button type="submit" className="btn-save" disabled={!it.title.trim() || (r.type !== "none" && r.until && r.until < it.date)}>Speichern</button>
+          <button type="submit" className="btn-save" disabled={!it.title.trim() || (r.type !== "none" && r.until && r.until < it.date) || (allDay && r.type === "none" && it.endDate && it.endDate < it.date)}>Speichern</button>
         </div>
 
         <div className="sheet-body">
@@ -599,7 +655,7 @@ function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
 
           <div className="grid2">
             <div>
-              <label className="lbl">{afterDone ? "Erstmals fällig" : "Datum"}</label>
+              <label className="lbl">{afterDone ? "Erstmals fällig" : allDay && it.endDate && r.type === "none" ? "Von" : "Datum"}</label>
               <input type="date" value={it.date} onChange={(e) => e.target.value && set({ date: e.target.value })} />
             </div>
             <div>
@@ -611,6 +667,22 @@ function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
             <input type="checkbox" checked={allDay} onChange={(e) => set({ time: e.target.checked ? "" : "09:00" })} />
             <span /> Ganztägig
           </label>
+          {allDay && r.type === "none" && (
+            <>
+              <label className="switch">
+                <input type="checkbox" checked={!!it.endDate} onChange={(e) => set({ endDate: e.target.checked ? (it.endDate || addDays(it.date, 6)) : "" })} />
+                <span /> Mehrere Tage (z. B. Urlaub)
+              </label>
+              {it.endDate && (
+                <div className="every">
+                  <span>Bis einschließlich</span>
+                  <input type="date" className="until" min={it.date} value={it.endDate} onChange={(e) => e.target.value && set({ endDate: e.target.value })} />
+                </div>
+              )}
+              {it.endDate && it.endDate < it.date && <p className="error">Das Enddatum liegt vor dem Startdatum.</p>}
+              {it.endDate && it.endDate > it.date && <p className="hint">{diffDays(it.date, it.endDate) + 1} Tage. Erinnert wird nur am ersten Tag.</p>}
+            </>
+          )}
 
           <label className="lbl">Wiederholung</label>
           <select value={r.type} onChange={(e) => { const type = e.target.value; setRepeat({ type, every: type === "afterDone" && r.type !== "afterDone" ? 3 : r.every || 1 }); }}>

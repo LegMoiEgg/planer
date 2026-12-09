@@ -107,7 +107,7 @@ textarea { resize: vertical; }
 /* ---------- Monat ---------- */
 .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; background: var(--surface); border-radius: var(--radius); padding: 10px; }
 .cal-wd { text-align: center; color: var(--muted); font-size: 12px; font-weight: 700; padding: 4px 0 6px; }
-.cal-day { aspect-ratio: 1; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-weight: 600; }
+.cal-day { position: relative; aspect-ratio: 1; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-weight: 600; }
 .cal-day i { display: flex; gap: 3px; height: 5px; }
 .cal-day b { width: 5px; height: 5px; border-radius: 50%; }
 .cal-day.today span { color: var(--red); font-weight: 800; }
@@ -220,3 +220,20 @@ textarea { resize: vertical; }
 .row.holiday .row-main { cursor: default; }
 .day.holiday .day-num { color: #FB8C00; }
 .filter-bar .chip.on[style] { background: var(--surface); border-color: var(--c); color: inherit; }
+
+/* ---------- Ganztägige / mehrtägige Einträge ---------- */
+.allday {
+  width: 100%; display: flex; align-items: center; gap: 12px; text-align: left;
+  margin-bottom: 8px; padding: 10px 14px; border-radius: var(--radius); position: relative; overflow: hidden;
+  background: color-mix(in srgb, var(--cat) 24%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--cat) 45%, transparent);
+}
+.allday-emoji { font-size: 20px; width: 28px; text-align: center; }
+.allday-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.allday-title { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.allday-meta { font-size: 13px; color: color-mix(in srgb, var(--text) 75%, var(--cat)); }
+.allday-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: color-mix(in srgb, var(--cat) 20%, transparent); }
+.allday-progress i { display: block; height: 100%; background: var(--cat); }
+.cal-day .band { position: absolute; left: -2px; right: -2px; height: 4px; opacity: .9; }
+.cal-day .band.start { left: 5px; border-top-left-radius: 3px; border-bottom-left-radius: 3px; }
+.cal-day .band.end { right: 5px; border-top-right-radius: 3px; border-bottom-right-radius: 3px; }
