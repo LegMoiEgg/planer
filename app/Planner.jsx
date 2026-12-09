@@ -1,0 +1,667 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  todayKey, addDays, fromKey, toKey, formatDay, relativeDay, daysInMonth,
+  itemsForDay, overdueItems, toggleDone, occurrences, afterDoneDue,
+  WEEKDAYS_SHORT, MONTHS, REPEAT_LABELS, LEAD_OPTIONS, uid,
+} from "@/lib/schedule";
+import {
+  load, save, syncSchedule, enablePush, pushStatus, sendTest,
+  isIos, isStandalone, COLORS,
+} from "@/lib/store";
+
+// ---------------------------------------------------------------- Icons
+const Icon = {
+  today: <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></svg>,
+  week: <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M3 9h18M8 2v4M16 2v4M7 13h2M11 13h2M15 13h2M7 17h2M11 17h2" /></svg>,
+  month: <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M3 9h18M8 2v4M16 2v4" /><circle cx="8" cy="14" r="1" /><circle cx="12" cy="14" r="1" /><circle cx="16" cy="14" r="1" /><circle cx="8" cy="18" r="1" /><circle cx="12" cy="18" r="1" /></svg>,
+  settings: <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" /></svg>,
+  plus: <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>,
+  left: <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6" /></svg>,
+  right: <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6" /></svg>,
+  close: <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12" /></svg>,
+  check: <svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7" /></svg>,
+  repeat: <svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4" /><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4" /><path d="M21 13v1a4 4 0 0 1-4 4H3" /></svg>,
+  bell: <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0" /></svg>,
+  pin: <svg viewBox="0 0 24 24"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z" /><circle cx="12" cy="10" r="3" /></svg>,
+};
+
+const TABS = [
+  { id: "today", label: "Heute", icon: Icon.today },
+  { id: "week", label: "Woche", icon: Icon.week },
+  { id: "month", label: "Monat", icon: Icon.month },
+  { id: "settings", label: "Einstellungen", icon: Icon.settings },
+];
+
+// ---------------------------------------------------------------- Hauptkomponente
+export default function Planner() {
+  const [state, setState] = useState(null);
+  const [tab, setTab] = useState("today");
+  const [editing, setEditing] = useState(null); // {item, isNew}
+  const [toast, setToast] = useState(null);
+  const [sync, setSync] = useState({ status: "idle" });
+  const [selectedDay, setSelectedDay] = useState(todayKey());
+  const syncTimer = useRef(null);
+
+  // Laden + Service Worker registrieren
+  useEffect(() => {
+    setState(load());
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }, []);
+
+  // Speichern + (verzögert) synchronisieren
+  useEffect(() => {
+    if (!state) return;
+    save(state);
+    clearTimeout(syncTimer.current);
+    syncTimer.current = setTimeout(() => runSync(state), 1200);
+  }, [state]);
+
+  // Beim Zurückkehren in die App erneut synchronisieren
+  useEffect(() => {
+    const onVisible = () => document.visibilityState === "visible" && state && runSync(state);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [state]);
+
+  async function runSync(s) {
+    if (!s.settings.secret) return setSync({ status: "nosecret" });
+    setSync((p) => ({ ...p, status: "syncing" }));
+    try {
+      const r = await syncSchedule(s);
+      setSync(r.ok ? { status: "ok", at: Date.now(), count: r.count } : { status: r.reason });
+    } catch {
+      setSync({ status: "offline" });
+    }
+  }
+
+  function showToast(text, undo) {
+    setToast({ text, undo, id: Date.now() });
+  }
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 4000);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  if (!state) return <div className="boot" />;
+
+  const update = (fn) => setState((s) => ({ ...s, ...fn(s) }));
+  const catOf = (id) => state.categories.find((c) => c.id === id) || { color: "#78909C", emoji: "•", name: "Ohne" };
+
+  function saveItem(item) {
+    update((s) => {
+      const exists = s.items.some((i) => i.id === item.id);
+      return { items: exists ? s.items.map((i) => (i.id === item.id ? item : i)) : [...s.items, item] };
+    });
+    setEditing(null);
+    showToast("Gespeichert");
+  }
+  function deleteItem(id) {
+    const before = state.items;
+    update((s) => ({ items: s.items.filter((i) => i.id !== id) }));
+    setEditing(null);
+    showToast("Gelöscht", () => setState((s) => ({ ...s, items: before })));
+  }
+  function onToggle(item, date) {
+    const before = item;
+    const next = toggleDone(item, date);
+    update((s) => ({ items: s.items.map((i) => (i.id === item.id ? next : i)) }));
+    if (item.repeat?.type === "afterDone") {
+      const rd = relativeDay(afterDoneDue(next));
+      showToast(`Erledigt – wieder fällig ${["Heute", "Morgen"].includes(rd) ? rd.toLowerCase() : "am " + rd}`, () =>
+        setState((s) => ({ ...s, items: s.items.map((i) => (i.id === item.id ? before : i)) })));
+    }
+  }
+  function newItem(date) {
+    setEditing({
+      isNew: true,
+      item: {
+        id: uid(), title: "", category: state.categories[0]?.id, date: date || todayKey(), time: "",
+        task: false, repeat: { type: "none", every: 1, weekdays: [] }, leads: [0], location: "", note: "",
+      },
+    });
+  }
+
+  const rowProps = { catOf, onToggle, onOpen: (item) => setEditing({ item, isNew: false }) };
+
+  return (
+    <div className="app">
+      <main className="content">
+        {tab === "today" && <TodayView state={state} {...rowProps} />}
+        {tab === "week" && <WeekView state={state} {...rowProps} onAdd={newItem} />}
+        {tab === "month" && <MonthView state={state} {...rowProps} selected={selectedDay} onSelect={setSelectedDay} />}
+        {tab === "settings" && <SettingsView state={state} setState={setState} sync={sync} runSync={() => runSync(state)} showToast={showToast} />}
+      </main>
+
+      {tab !== "settings" && (
+        <button className="fab" aria-label="Neuer Eintrag" onClick={() => newItem(tab === "month" ? selectedDay : todayKey())}>
+          {Icon.plus}
+        </button>
+      )}
+
+      <nav className="tabbar">
+        {TABS.map((t) => (
+          <button key={t.id} className={tab === t.id ? "active" : ""} onClick={() => setTab(t.id)}>
+            {t.icon}
+            <span>{t.label}</span>
+          </button>
+        ))}
+      </nav>
+
+      {editing && (
+        <Editor
+          key={editing.item.id}
+          initial={editing.item}
+          isNew={editing.isNew}
+          categories={state.categories}
+          onSave={saveItem}
+          onDelete={deleteItem}
+          onClose={() => setEditing(null)}
+        />
+      )}
+
+      {toast && (
+        <div className="toast" key={toast.id}>
+          <span>{toast.text}</span>
+          {toast.undo && <button onClick={() => { toast.undo(); setToast(null); }}>Rückgängig</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Eintrags-Zeile
+function repeatShort(r) {
+  if (!r || r.type === "none") return "";
+  if (r.type === "interval") return r.every === 1 ? "täglich" : `alle ${r.every} Tage`;
+  if (r.type === "weekly") return (r.weekdays || []).length ? [...r.weekdays].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((d) => WEEKDAYS_SHORT[d]).join(", ") : "wöchentlich";
+  if (r.type === "monthly") return "monatlich";
+  if (r.type === "yearly") return "jährlich";
+  if (r.type === "afterDone") return `${r.every} ${r.every === 1 ? "Tag" : "Tage"} nach Erledigt`;
+  return "";
+}
+
+function Row({ entry, catOf, onToggle, onOpen, showDate, overdue }) {
+  const { item, date, done } = entry;
+  const cat = catOf(item.category);
+  const checkable = item.task || item.repeat?.type === "afterDone";
+  return (
+    <div className={`row ${done ? "done" : ""} ${overdue ? "overdue" : ""}`} style={{ "--cat": cat.color }}>
+      {checkable ? (
+        <button className={`check ${done ? "on" : ""}`} aria-label="Erledigt" onClick={() => onToggle(item, date)}>
+          {done && Icon.check}
+        </button>
+      ) : (
+        <span className="emoji">{cat.emoji}</span>
+      )}
+      <button className="row-main" onClick={() => onOpen(item)}>
+        <span className="row-title">{checkable && <span className="mini-emoji">{cat.emoji}</span>}{item.title || "Ohne Titel"}</span>
+        <span className="row-meta">
+          {overdue && <b className="late">{entry.overdueDays === 1 ? "seit gestern" : `seit ${entry.overdueDays} Tagen`}</b>}
+          {showDate && <span>{relativeDay(date)}</span>}
+          <span>{item.time ? `${item.time} Uhr` : "Ganztägig"}</span>
+          {item.repeat?.type !== "none" && <span className="ico">{Icon.repeat}{repeatShort(item.repeat)}</span>}
+          {item.location && <span className="ico">{Icon.pin}{item.location}</span>}
+        </span>
+      </button>
+      {item.time && <span className="time-pill">{item.time}</span>}
+    </div>
+  );
+}
+
+function Empty({ children }) {
+  return <div className="empty">{children}</div>;
+}
+
+// ---------------------------------------------------------------- Heute
+function TodayView({ state, ...rp }) {
+  const today = todayKey();
+  const d = fromKey(today);
+  const overdue = overdueItems(state.items);
+  const list = itemsForDay(state.items, today);
+  const open = list.filter((e) => !e.done).length;
+
+  const upcoming = [];
+  for (let i = 1; i <= 7 && upcoming.length < 6; i++) {
+    for (const e of itemsForDay(state.items, addDays(today, i))) if (upcoming.length < 6) upcoming.push(e);
+  }
+
+  return (
+    <>
+      <header className="hero">
+        <div className="hero-day">{["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"][d.getDay()]}</div>
+        <h1>{d.getDate()}. {MONTHS[d.getMonth()]}</h1>
+        <div className="hero-sub">
+          {list.length === 0 ? "Heute steht nichts an" : open === 0 ? "Alles erledigt 🎉" : `${list.length} ${list.length === 1 ? "Eintrag" : "Einträge"}${overdue.length ? ` · ${overdue.length} überfällig` : ""}`}
+        </div>
+      </header>
+
+      {overdue.length > 0 && (
+        <section>
+          <h2 className="sec red">Überfällig</h2>
+          {overdue.map((e) => <Row key={e.item.id} entry={e} overdue showDate={false} {...rp} />)}
+        </section>
+      )}
+
+      <section>
+        <h2 className="sec">Heute</h2>
+        {list.length ? list.map((e) => <Row key={e.item.id} entry={e} {...rp} />) : <Empty>Nichts geplant. Tippe auf + für einen neuen Eintrag.</Empty>}
+      </section>
+
+      {upcoming.length > 0 && (
+        <section>
+          <h2 className="sec">Demnächst</h2>
+          {upcoming.map((e) => <Row key={e.item.id + e.date} entry={e} showDate {...rp} />)}
+        </section>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Woche
+function weekStart(key) {
+  const d = fromKey(key);
+  const shift = (d.getDay() + 6) % 7; // Montag = 0
+  return addDays(key, -shift);
+}
+function isoWeek(key) {
+  const d = fromKey(key);
+  d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7));
+  const w1 = new Date(d.getFullYear(), 0, 4);
+  return 1 + Math.round(((d - w1) / 86400000 - 3 + ((w1.getDay() + 6) % 7)) / 7);
+}
+
+function WeekView({ state, onAdd, ...rp }) {
+  const [start, setStart] = useState(weekStart(todayKey()));
+  const today = todayKey();
+  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
+  const a = fromKey(days[0]);
+  const b = fromKey(days[6]);
+  const range = a.getMonth() === b.getMonth()
+    ? `${a.getDate()}.–${b.getDate()}. ${MONTHS[b.getMonth()]}`
+    : `${a.getDate()}. ${MONTHS[a.getMonth()].slice(0, 3)} – ${b.getDate()}. ${MONTHS[b.getMonth()].slice(0, 3)}`;
+
+  return (
+    <>
+      <header className="bar">
+        <button className="icon-btn" onClick={() => setStart(addDays(start, -7))}>{Icon.left}</button>
+        <div className="bar-title">
+          <h1>KW {isoWeek(start)}</h1>
+          <span>{range}</span>
+        </div>
+        <button className="icon-btn" onClick={() => setStart(addDays(start, 7))}>{Icon.right}</button>
+      </header>
+      {start !== weekStart(today) && <button className="link center" onClick={() => setStart(weekStart(today))}>Zur aktuellen Woche</button>}
+
+      {days.map((k) => {
+        const list = itemsForDay(state.items, k);
+        const d = fromKey(k);
+        return (
+          <section key={k} className={`day ${k === today ? "is-today" : ""} ${k < today ? "past" : ""}`}>
+            <div className="day-head">
+              <span className="day-num">{d.getDate()}</span>
+              <span className="day-name">{WEEKDAYS_SHORT[d.getDay()]}{k === today && <em>Heute</em>}</span>
+              <button className="day-add" aria-label="Eintrag hinzufügen" onClick={() => onAdd(k)}>{Icon.plus}</button>
+            </div>
+            {list.length ? list.map((e) => <Row key={e.item.id} entry={e} {...rp} />) : <div className="day-empty">–</div>}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Monat
+function MonthView({ state, selected, onSelect, ...rp }) {
+  const sel = fromKey(selected);
+  const [ym, setYm] = useState({ y: sel.getFullYear(), m: sel.getMonth() });
+  const today = todayKey();
+  const first = new Date(ym.y, ym.m, 1);
+  const lead = (first.getDay() + 6) % 7;
+  const total = daysInMonth(ym.y, ym.m);
+  const from = toKey(first);
+  const to = toKey(new Date(ym.y, ym.m, total));
+
+  // Pro Tag die Kategorie-Farben sammeln
+  const dots = useMemo(() => {
+    const map = {};
+    for (const it of state.items) {
+      const color = (state.categories.find((c) => c.id === it.category) || {}).color || "#78909C";
+      for (const k of occurrences(it, from, to)) (map[k] ||= []).push(color);
+    }
+    return map;
+  }, [state.items, state.categories, from, to]);
+
+  const move = (n) => setYm(({ y, m }) => {
+    const d = new Date(y, m + n, 1);
+    return { y: d.getFullYear(), m: d.getMonth() };
+  });
+
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push(null);
+  for (let d = 1; d <= total; d++) cells.push(toKey(new Date(ym.y, ym.m, d)));
+
+  const list = itemsForDay(state.items, selected);
+
+  return (
+    <>
+      <header className="bar">
+        <button className="icon-btn" onClick={() => move(-1)}>{Icon.left}</button>
+        <div className="bar-title">
+          <h1>{MONTHS[ym.m]}</h1>
+          <span>{ym.y}</span>
+        </div>
+        <button className="icon-btn" onClick={() => move(1)}>{Icon.right}</button>
+      </header>
+
+      <div className="cal">
+        {["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"].map((w) => <div key={w} className="cal-wd">{w}</div>)}
+        {cells.map((k, i) =>
+          k ? (
+            <button key={k} className={`cal-day ${k === today ? "today" : ""} ${k === selected ? "sel" : ""}`} onClick={() => onSelect(k)}>
+              <span>{fromKey(k).getDate()}</span>
+              <i>{(dots[k] || []).slice(0, 3).map((c, j) => <b key={j} style={{ background: c }} />)}</i>
+            </button>
+          ) : <div key={"e" + i} />
+        )}
+      </div>
+
+      <section>
+        <h2 className="sec">{formatDay(selected)}</h2>
+        {list.length ? list.map((e) => <Row key={e.item.id} entry={e} {...rp} />) : <Empty>Keine Einträge an diesem Tag.</Empty>}
+      </section>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- Editor
+function Editor({ initial, isNew, categories, onSave, onDelete, onClose }) {
+  const [it, setIt] = useState(() => ({
+    ...initial,
+    repeat: { type: "none", every: 1, weekdays: [], ...(initial.repeat || {}) },
+    leads: initial.leads || [],
+  }));
+  const set = (patch) => setIt((p) => ({ ...p, ...patch }));
+  const setRepeat = (patch) => setIt((p) => ({ ...p, repeat: { ...p.repeat, ...patch } }));
+  const r = it.repeat;
+  const allDay = !it.time;
+  const afterDone = r.type === "afterDone";
+
+  function toggleLead(v) {
+    set({ leads: it.leads.includes(v) ? it.leads.filter((x) => x !== v) : [...it.leads, v].sort((a, b) => a - b) });
+  }
+  function toggleWeekday(d) {
+    const w = r.weekdays || [];
+    setRepeat({ weekdays: w.includes(d) ? w.filter((x) => x !== d) : [...w, d] });
+  }
+  function snooze(ms) {
+    const next = { ...it, snoozes: [...(it.snoozes || []).filter((s) => s > Date.now()), ms] };
+    onSave(next);
+  }
+  function submit(e) {
+    e.preventDefault();
+    if (!it.title.trim()) return;
+    const clean = { ...it, title: it.title.trim(), task: it.task || afterDone };
+    if (clean.repeat.type === "weekly" && !(clean.repeat.weekdays || []).length) clean.repeat.weekdays = [fromKey(clean.date).getDay()];
+    onSave(clean);
+  }
+
+  const tomorrow9 = (() => { const d = fromKey(addDays(todayKey(), 1)); d.setHours(9, 0, 0, 0); return d.getTime(); })();
+
+  return (
+    <div className="sheet-wrap" onClick={onClose}>
+      <form className="sheet" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+        <div className="sheet-head">
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Schließen">{Icon.close}</button>
+          <h3>{isNew ? "Neuer Eintrag" : "Bearbeiten"}</h3>
+          <button type="submit" className="btn-save" disabled={!it.title.trim()}>Speichern</button>
+        </div>
+
+        <div className="sheet-body">
+          <input className="title-input" placeholder="Was steht an?" value={it.title} autoFocus={isNew} onChange={(e) => set({ title: e.target.value })} />
+
+          <label className="lbl">Kategorie</label>
+          <div className="chips">
+            {categories.map((c) => (
+              <button type="button" key={c.id} className={`chip ${it.category === c.id ? "on" : ""}`} style={{ "--c": c.color }} onClick={() => set({ category: c.id })}>
+                {c.emoji} {c.name}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid2">
+            <div>
+              <label className="lbl">{afterDone ? "Erstmals fällig" : "Datum"}</label>
+              <input type="date" value={it.date} onChange={(e) => e.target.value && set({ date: e.target.value })} />
+            </div>
+            <div>
+              <label className="lbl">Uhrzeit</label>
+              <input type="time" value={it.time} onChange={(e) => set({ time: e.target.value })} />
+            </div>
+          </div>
+          <label className="switch">
+            <input type="checkbox" checked={allDay} onChange={(e) => set({ time: e.target.checked ? "" : "09:00" })} />
+            <span /> Ganztägig
+          </label>
+
+          <label className="lbl">Wiederholung</label>
+          <select value={r.type} onChange={(e) => { const type = e.target.value; setRepeat({ type, every: type === "afterDone" && r.type !== "afterDone" ? 3 : r.every || 1 }); }}>
+            {Object.entries(REPEAT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+
+          {(r.type === "interval" || afterDone) && (
+            <div className="every">
+              <span>{afterDone ? "Wieder fällig" : "Alle"}</span>
+              <input type="number" min="1" max="365" value={r.every} onChange={(e) => setRepeat({ every: Math.max(1, Number(e.target.value) || 1) })} />
+              <span>{afterDone ? "Tage nach dem Abhaken" : "Tage"}</span>
+            </div>
+          )}
+          {afterDone && <p className="hint">Perfekt für Blumen gießen & Co.: Hakst du später ab, verschiebt sich der nächste Termin automatisch. Bis zum Abhaken wirst du täglich erinnert.</p>}
+          {r.type === "weekly" && (
+            <div className="weekdays">
+              {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+                <button type="button" key={d} className={(r.weekdays || []).includes(d) ? "on" : ""} onClick={() => toggleWeekday(d)}>{WEEKDAYS_SHORT[d]}</button>
+              ))}
+            </div>
+          )}
+
+          <label className="lbl">{Icon.bell} Benachrichtigen</label>
+          <div className="chips small">
+            {LEAD_OPTIONS.map((o) => (
+              <button type="button" key={o.value} className={`chip ${it.leads.includes(o.value) ? "on" : ""}`} onClick={() => toggleLead(o.value)}>
+                {o.value === 0 ? o.label : `${o.label} vorher`}
+              </button>
+            ))}
+          </div>
+          {allDay && it.leads.length > 0 && <p className="hint">Bei ganztägigen Einträgen kommt die Erinnerung um die Uhrzeit aus den Einstellungen.</p>}
+
+          {!afterDone && (
+            <label className="switch">
+              <input type="checkbox" checked={!!it.task} onChange={(e) => set({ task: e.target.checked })} />
+              <span /> Als Aufgabe zum Abhaken
+            </label>
+          )}
+
+          <label className="lbl">Ort</label>
+          <input placeholder="Optional" value={it.location || ""} onChange={(e) => set({ location: e.target.value })} />
+
+          <label className="lbl">Notiz</label>
+          <textarea rows={3} placeholder="Optional" value={it.note || ""} onChange={(e) => set({ note: e.target.value })} />
+
+          {!isNew && (
+            <>
+              <label className="lbl">Nochmal erinnern</label>
+              <div className="chips small">
+                <button type="button" className="chip" onClick={() => snooze(Date.now() + 3600000)}>In 1 Std.</button>
+                <button type="button" className="chip" onClick={() => snooze(Date.now() + 3 * 3600000)}>In 3 Std.</button>
+                <button type="button" className="chip" onClick={() => snooze(tomorrow9)}>Morgen 9:00</button>
+              </div>
+              <button type="button" className="btn-delete" onClick={() => onDelete(it.id)}>Eintrag löschen</button>
+            </>
+          )}
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Einstellungen
+function SettingsView({ state, setState, sync, runSync, showToast }) {
+  const [secret, setSecret] = useState(state.settings.secret);
+  const [push, setPush] = useState("…");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [newCat, setNewCat] = useState(null);
+  const fileRef = useRef(null);
+  const needsInstall = isIos() && !isStandalone();
+
+  useEffect(() => { pushStatus().then(setPush); }, []);
+
+  const setSettings = (patch) => setState((s) => ({ ...s, settings: { ...s.settings, ...patch } }));
+
+  async function doEnable() {
+    setError(""); setBusy(true);
+    try {
+      setSettings({ secret });
+      await enablePush(secret);
+      setPush("on");
+      showToast("Benachrichtigungen aktiviert");
+    } catch (e) { setError(e.message); }
+    setBusy(false);
+  }
+  async function doTest() {
+    setError(""); setBusy(true);
+    try { await sendTest(state.settings.secret); showToast("Test gesendet – gleich sollte etwas aufpoppen"); }
+    catch (e) { setError(e.message); }
+    setBusy(false);
+  }
+
+  function exportData() {
+    const blob = new Blob([JSON.stringify({ ...state, settings: { ...state.settings, secret: "" } }, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `planer-backup-${todayKey()}.json`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+  async function importData(file) {
+    try {
+      const data = JSON.parse(await file.text());
+      if (!Array.isArray(data.items)) throw new Error();
+      setState((s) => ({ ...s, items: data.items, categories: data.categories?.length ? data.categories : s.categories, settings: { ...s.settings, allDayTime: data.settings?.allDayTime || s.settings.allDayTime } }));
+      showToast(`${data.items.length} Einträge importiert`);
+    } catch { setError("Die Datei ist kein gültiges Planer-Backup."); }
+  }
+
+  function saveCat(cat) {
+    setState((s) => {
+      const exists = s.categories.some((c) => c.id === cat.id);
+      return { ...s, categories: exists ? s.categories.map((c) => (c.id === cat.id ? cat : c)) : [...s.categories, cat] };
+    });
+    setNewCat(null);
+  }
+  function deleteCat(id) {
+    if (state.categories.length <= 1) return;
+    const used = state.items.filter((i) => i.category === id).length;
+    if (used && !confirm(`${used} Einträge nutzen diese Kategorie. Trotzdem löschen?`)) return;
+    setState((s) => {
+      const rest = s.categories.filter((c) => c.id !== id);
+      return { ...s, categories: rest, items: s.items.map((i) => (i.category === id ? { ...i, category: rest[0].id } : i)) };
+    });
+    setNewCat(null);
+  }
+
+  const syncText = {
+    idle: "–", syncing: "Synchronisiere …", nosecret: "Kein Schlüssel eingetragen",
+    secret: "Schlüssel falsch", server: "Server-Fehler (Redis/Umgebungsvariablen prüfen)", offline: "Keine Verbindung",
+    ok: sync.at ? `Aktuell · ${sync.count} Erinnerungen geplant` : "Aktuell",
+  }[sync.status];
+
+  return (
+    <>
+      <header className="bar plain"><div className="bar-title"><h1>Einstellungen</h1></div></header>
+
+      {needsInstall && (
+        <div className="card warn">
+          <b>App installieren</b>
+          <p>Damit Benachrichtigungen auf dem iPhone funktionieren: In Safari unten auf <b>Teilen</b> tippen → <b>„Zum Home-Bildschirm“</b> → dann den Planer über das neue Icon öffnen.</p>
+        </div>
+      )}
+
+      <h2 className="sec">Benachrichtigungen</h2>
+      <div className="card">
+        <label className="lbl">Geheimer Schlüssel (APP_SECRET)</label>
+        <input type="password" value={secret} placeholder="Wie in Vercel eingetragen" onChange={(e) => setSecret(e.target.value)} onBlur={() => setSettings({ secret })} />
+        <div className="status-line">
+          <span className={`dot ${push === "on" ? "green" : push === "denied" ? "red" : ""}`} />
+          {{ on: "Auf diesem Gerät aktiv", off: "Nicht aktiviert", denied: "Im System blockiert", unsupported: needsInstall ? "Erst installieren" : "Nicht unterstützt", "…": "…" }[push]}
+        </div>
+        <div className="status-line">
+          <span className={`dot ${sync.status === "ok" ? "green" : ["secret", "server"].includes(sync.status) ? "red" : ""}`} />
+          {syncText}
+        </div>
+        <div className="btn-row">
+          <button className="btn" disabled={busy || !secret} onClick={doEnable}>{push === "on" ? "Neu verbinden" : "Aktivieren"}</button>
+          <button className="btn ghost" disabled={busy || push !== "on"} onClick={doTest}>Test senden</button>
+          <button className="btn ghost" disabled={busy || !state.settings.secret} onClick={runSync}>Sync</button>
+        </div>
+        {error && <p className="error">{error}</p>}
+      </div>
+
+      <div className="card">
+        <label className="lbl">Erinnerung bei ganztägigen Einträgen um</label>
+        <input type="time" value={state.settings.allDayTime} onChange={(e) => e.target.value && setSettings({ allDayTime: e.target.value })} />
+      </div>
+
+      <h2 className="sec">Kategorien</h2>
+      <div className="card list">
+        {state.categories.map((c) => (
+          <button key={c.id} className="cat-row" onClick={() => setNewCat({ ...c })}>
+            <span className="cat-dot" style={{ background: c.color }}>{c.emoji}</span>
+            <span>{c.name}</span>
+            {Icon.right}
+          </button>
+        ))}
+        <button className="cat-row add" onClick={() => setNewCat({ id: uid(), name: "", emoji: "⭐", color: COLORS[5], isNew: true })}>
+          <span className="cat-dot">{Icon.plus}</span><span>Neue Kategorie</span>
+        </button>
+      </div>
+
+      {newCat && (
+        <div className="sheet-wrap" onClick={() => setNewCat(null)}>
+          <div className="sheet small" onClick={(e) => e.stopPropagation()}>
+            <div className="sheet-head">
+              <button className="icon-btn" onClick={() => setNewCat(null)}>{Icon.close}</button>
+              <h3>{newCat.isNew ? "Neue Kategorie" : "Kategorie"}</h3>
+              <button className="btn-save" disabled={!newCat.name.trim()} onClick={() => { const { isNew, ...c } = newCat; saveCat({ ...c, name: c.name.trim() }); }}>Fertig</button>
+            </div>
+            <div className="sheet-body">
+              <div className="grid-emoji">
+                <input className="emoji-input" value={newCat.emoji} maxLength={4} onChange={(e) => setNewCat({ ...newCat, emoji: e.target.value })} />
+                <input placeholder="Name" value={newCat.name} autoFocus={newCat.isNew} onChange={(e) => setNewCat({ ...newCat, name: e.target.value })} />
+              </div>
+              <label className="lbl">Farbe</label>
+              <div className="colors">
+                {COLORS.map((c) => <button key={c} className={newCat.color === c ? "on" : ""} style={{ background: c }} onClick={() => setNewCat({ ...newCat, color: c })} />)}
+              </div>
+              {!newCat.isNew && state.categories.length > 1 && <button className="btn-delete" onClick={() => deleteCat(newCat.id)}>Kategorie löschen</button>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <h2 className="sec">Daten</h2>
+      <div className="card">
+        <p className="hint">Deine Einträge liegen nur auf diesem Gerät. Mach ab und zu ein Backup – z. B. bevor du den Browser-Speicher leerst oder das Handy wechselst.</p>
+        <div className="btn-row">
+          <button className="btn ghost" onClick={exportData}>Backup exportieren</button>
+          <button className="btn ghost" onClick={() => fileRef.current?.click()}>Backup importieren</button>
+        </div>
+        <input ref={fileRef} type="file" accept="application/json,.json" hidden onChange={(e) => e.target.files[0] && importData(e.target.files[0])} />
+      </div>
+      <p className="footer">Planer · {state.items.length} Einträge gespeichert</p>
+    </>
+  );
+}
