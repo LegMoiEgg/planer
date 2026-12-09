@@ -43,7 +43,7 @@ Das gibt einen **Public Key** und einen **Private Key** aus.
 | `VAPID_PUBLIC_KEY` | Public Key aus Schritt 3 |
 | `VAPID_PRIVATE_KEY` | Private Key aus Schritt 3 |
 | `VAPID_SUBJECT` | `mailto:deine@email.de` |
-| `APP_SECRET` | Ein langes, zufälliges Passwort, das du dir ausdenkst (z. B. 30 Zeichen) |
+| `APP_SECRET` | Lugga.2309xy |
 
 Danach unter **Deployments** → beim neuesten Deployment **⋯ → Redeploy**, damit die Variablen greifen.
 
